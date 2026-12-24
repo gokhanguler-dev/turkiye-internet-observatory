@@ -2,7 +2,7 @@
 
 A streaming lakehouse that watches how Türkiye's networks are reached from the rest of the internet, and will show when they disappear.
 
-> **Status: early development.** The message contract and tests exist. The collector is next. See the [roadmap](#roadmap).
+> **Status: early development.** The collector writes live messages to Bronze files, and the Silver logic has been rehearsed locally in DuckDB. The PySpark pipeline is next. See the [roadmap](#roadmap).
 
 ## The problem
 
@@ -26,16 +26,48 @@ flowchart LR
 
 Target platform: Azure (ADLS Gen2, Databricks, Delta Lake). Development starts locally at no cloud cost. Details: [docs/architecture.md](docs/architecture.md).
 
+## What works today
+
+| Part | What it does | Where |
+|---|---|---|
+| Message contract | Checks the shape of a RIS Live message | `src/observatory/contract.py` |
+| Collector | Subscribes to 3 RIS collectors for about 2,300 Turkish address blocks, reconnects, records gaps | `src/observatory/collector.py` |
+| Bronze files | Unchanged messages as compressed JSON lines, one file per five minutes | `src/observatory/bronze.py` |
+| Silver rehearsal | Turns messages into clean rows, in DuckDB SQL | `sql/silver_rehearsal.sql` |
+
+### From message to row
+
+One BGP message can announce and withdraw many address blocks at once. Silver needs one row per block:
+
+1. **Explode** each message into one row per block, marked `announce` or `withdraw`.
+2. **Filter** out blocks not registered in Türkiye; messages carry foreign blocks too.
+3. **Clean**: convert types and remove duplicates on `message id + event type + prefix`.
+4. **Find the owner** of each withdrawn block. A withdrawal does not name it, so it comes from the last earlier announcement by the same observer. If there is none, the row is kept and marked `unknown`.
+
+Result for a 10-minute recording on 24 December 2026:
+
+| Step | Count |
+|---|---:|
+| Messages in Bronze | 16,059 |
+| Rows after exploding | 69,490 |
+| Dropped, not Turkish | 13,932 |
+| **Rows in Silver** | **55,558** |
+| Of these, withdrawals with unknown owner | 49 |
+
+Exploded rows equal dropped plus written rows, so nothing was lost on the way.
+
 ## What the source looks like
 
-Measured on 24 December 2026 in samples of about one minute; daily volume still has to be confirmed.
+Measured in the same 10-minute recording. Rates change during the day; daily volume still has to be confirmed with a longer run.
 
 | Observation | Value |
 |---|---:|
-| Messages for Turkish address blocks | about 100 per second |
-| Delay from event to receipt | about 3 seconds |
-| Consecutive messages out of event-time order | about 20% |
-| Share of messages from the two busiest networks | about 80% |
+| Messages | about 27 per second |
+| Observers (routers reporting to RIS) | 174 |
+| Median delay from event to receipt | 3.6 seconds |
+| Messages more than 20 seconds late | 13% (up to 176 seconds) |
+| Consecutive messages out of event-time order | 16% |
+| Share of Silver rows from the two busiest networks | 62% |
 
 ## Run the checks
 
@@ -49,10 +81,31 @@ pip install -e ".[dev]"
 ruff check . && pytest
 ```
 
+## Collect live data
+
+```bash
+python -m observatory.collector --minutes 10
+```
+
+Messages go to `data/bronze/ris_live/`, connection history and gaps to `data/bronze/session_log/`. Nothing in `data/` is committed.
+
+## Rehearse the Silver step
+
+After collecting some data, run from the repository root:
+
+```bash
+pip install -e ".[local]"
+python -m observatory.prefixes
+duckdb data/silver.duckdb < sql/silver_rehearsal.sql
+```
+
+The last query prints the row counts for your own recording. This is a small local rehearsal, not the production pipeline: it rebuilds everything on each run, has no quarantine, and does not treat recording gaps specially.
+
 ## Roadmap
 
 - [x] Message contract with synthetic fixtures and CI
-- [ ] Collector: reconnects, filters by address block, reports gaps
+- [x] Collector: reconnects, filters by address block, reports gaps
+- [x] Silver logic rehearsed in DuckDB on a 10-minute recording
 - [ ] Bronze and Silver with PySpark
 - [ ] Gold star schema with SCD Type 2 and late-arriving data
 - [ ] Data quality rules and quarantine
