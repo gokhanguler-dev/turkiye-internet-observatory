@@ -54,7 +54,7 @@ Result for a 10-minute recording on 24 December 2026:
 | **Rows in Silver** | **55,558** |
 | Of these, withdrawals with unknown owner | 49 |
 
-Exploded rows equal dropped plus written rows, so nothing was lost on the way.
+There were no duplicates, so exploded rows equal dropped plus written rows: nothing was lost on the way.
 
 ## What the source looks like
 

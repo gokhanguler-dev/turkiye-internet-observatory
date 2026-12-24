@@ -10,6 +10,7 @@ import json
 import signal
 import time
 import uuid
+from contextlib import suppress
 from dataclasses import dataclass, field
 from ipaddress import ip_network
 from pathlib import Path
@@ -143,7 +144,10 @@ class Collector:
                     now = time.time()
                     kind, data = self._parse(text)
                     if kind == "ris_subscribe_ok" and waiting:
-                        waiting.discard(filter_key((data or {}).get("subscription") or {}))
+                        try:
+                            waiting.discard(filter_key(data["subscription"]))
+                        except (ValueError, KeyError, TypeError, AttributeError):
+                            self._store(text, now, connection_id, kind, data)
                         if not waiting:
                             self._ready(now, connection_id)
                     elif kind == "ris_error":
@@ -185,7 +189,8 @@ class Collector:
         self.messages += 1
         sent = data.get("timestamp") if isinstance(data, dict) else None
         if isinstance(sent, (int, float)):
-            self.lag = now - sent
+            with suppress(OverflowError):
+                self.lag = now - sent
 
     def _ready(self, now: float, connection_id: str) -> None:
         """Every filter is confirmed: coverage is complete from here on."""
@@ -193,13 +198,13 @@ class Collector:
         self.backoff = self.first_backoff
         self.log("connected", connection_id=connection_id, hosts=list(self.hosts))
         if self.last_received:
-            seconds = round(now - self.last_received, 1)
+            seconds = now - self.last_received
             clock = {"clock_moved_back": True} if seconds < 0 else {}
             self.log(
                 "gap",
                 start=iso(self.last_received),
                 end=iso(now),
-                seconds=None if clock else seconds,
+                seconds=None if clock else round(seconds, 1),
                 **clock,
             )
         self.last_received = now

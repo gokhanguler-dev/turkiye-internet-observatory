@@ -200,3 +200,29 @@ def test_clock_moving_back_does_not_give_a_negative_gap(tmp_path):
     asyncio.run(collect(tmp_path, stay_open, lambda c: c.connections == 1))
     [gap] = [e for e in events(tmp_path) if e["event"] == "gap"]
     assert gap["seconds"] is None and gap["clock_moved_back"]
+
+
+def test_small_clock_step_back_is_not_a_zero_gap(tmp_path):
+    collector = Collector(tmp_path, PREFIXES, ("rrc00",), last_received=1000.04)
+    collector._ready(1000.0, "c1")
+    [gap] = [e for e in events(tmp_path) if e["event"] == "gap"]
+    assert gap["seconds"] is None and gap["clock_moved_back"]
+
+
+@pytest.mark.parametrize(
+    "odd",
+    [
+        '{"type": "ris_subscribe_ok", "data": {"subscription": {"prefix": "oops"}}}',
+        '{"type": "ris_subscribe_ok", "data": "oops"}',
+        '{"type": "ris_message", "data": {"id": "big", "timestamp": 1' + "0" * 400 + "}}",
+    ],
+)
+def test_odd_values_do_not_stop_collection(tmp_path, odd):
+    async def handler(socket):
+        await socket.send(odd)
+        await confirm(socket)
+        await socket.send(ris_message(1))
+        await socket.wait_closed()
+
+    collector = asyncio.run(collect(tmp_path, handler, lambda c: c.messages == 2))
+    assert collector.connections == 1

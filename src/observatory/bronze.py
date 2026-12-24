@@ -29,7 +29,7 @@ def iso(epoch: float) -> str:
 def envelope(text: str, received_at: float, connection_id: str, is_json: bool = True) -> str:
     """Wrap the original text without re-encoding it, so Bronze keeps the source unchanged."""
     fields = {"received_at": iso(received_at), "connection_id": connection_id}
-    if not is_json:
+    if not is_json or "\n" in text:  # one message must stay one line
         return json.dumps({**fields, "payload": None, "payload_text": text}) + "\n"
     head = json.dumps(fields)
     return f'{head[:-1]}, "payload": {text}}}\n'
@@ -47,6 +47,7 @@ class BronzeWriter:
         self._file = None
         self._path: Path | None = None
         self._slot: int | None = None
+        self._failed = False
 
     def write(self, line: str, received_at: float) -> None:
         slot = int(received_at // self.rotate_seconds)
@@ -55,20 +56,30 @@ class BronzeWriter:
         with storage():
             if not self._file:
                 self._open(received_at, slot)
-            self._file.write(line.encode())
+            with self._mark_failure():
+                self._file.write(line.encode())
 
     def flush(self) -> None:
         if self._file:
-            with storage():
+            with storage(), self._mark_failure():
                 self._file.flush()
 
+    @contextmanager
+    def _mark_failure(self):
+        try:
+            yield
+        except OSError:
+            self._failed = True
+            raise
+
     def close(self) -> None:
-        file, path = self._file, self._path
+        file, path, failed = self._file, self._path, self._failed
         self._file = self._path = self._slot = None
         if file:
             with storage():  # on failure the file keeps .open and is recovered at next start
                 file.close()
-                path.rename(path.with_suffix(""))
+                if not failed:
+                    path.rename(path.with_suffix(""))
 
     def _open(self, received_at: float, slot: int) -> None:
         now = datetime.fromtimestamp(received_at, UTC)
@@ -77,6 +88,7 @@ class BronzeWriter:
         self._path = folder / f"{now:%Y%m%dT%H%M%S%f}.jsonl.gz{OPEN_SUFFIX}"
         self._file = gzip.open(self._path, "xb", compresslevel=6)
         self._slot = slot
+        self._failed = False
 
 
 def read_complete_lines(path: Path) -> tuple[bytes, bool]:

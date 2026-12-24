@@ -49,7 +49,9 @@ class Response(io.BytesIO):
         return super().read1(4)
 
 
-@pytest.mark.parametrize(("body", "limit"), [(b'{"data": {"resour', 60), (VALID, -1)])
+@pytest.mark.parametrize(
+    ("body", "limit"), [(b'{"data": {"resour', 60), (b'{"data": null}', 60), (VALID, -1)]
+)
 def test_cut_off_or_endless_download_uses_the_saved_copy(tmp_path, monkeypatch, body, limit):
     monkeypatch.setattr(prefixes.urllib.request, "urlopen", lambda *a, **k: Response(body))
     monkeypatch.setattr(prefixes, "DOWNLOAD_SECONDS", limit)

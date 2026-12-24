@@ -48,7 +48,7 @@ def load(cache: Path) -> tuple[list[str], str]:
         prefixes = to_prefixes(json.loads(text)["data"]["resources"])
         if not prefixes:
             raise ValueError("RIPEstat returned no address blocks")
-    except (OSError, HTTPException, ValueError, KeyError) as error:
+    except (OSError, HTTPException, ValueError, KeyError, TypeError) as error:
         if not cache.exists():
             raise RuntimeError("no address blocks: download failed and no saved copy") from error
         return to_prefixes(json.loads(cache.read_text())["data"]["resources"]), "saved copy"

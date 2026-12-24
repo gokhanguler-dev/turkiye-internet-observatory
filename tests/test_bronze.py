@@ -65,3 +65,24 @@ def test_failed_close_never_publishes_the_file(tmp_path, monkeypatch):
     writer.close()
     assert not list(tmp_path.rglob("*.gz"))
     assert len(list(tmp_path.rglob("*.open"))) == 1
+
+
+def test_file_is_not_published_after_a_failed_flush(tmp_path, monkeypatch):
+    def full(file, *args):
+        raise OSError(28, "No space left on device")
+
+    writer = BronzeWriter(tmp_path)
+    writer.write("first\n", T0)
+    with monkeypatch.context() as patch:
+        patch.setattr(gzip.GzipFile, "flush", full)
+        with pytest.raises(StorageError):
+            writer.flush()
+    writer.close()  # space is available again, but the content can no longer be trusted
+    assert not list(tmp_path.rglob("*.gz"))
+    assert list(tmp_path.rglob("*.open"))
+
+
+def test_indented_message_stays_on_one_line():
+    line = envelope('{\n  "type": "ris_message"\n}', T0, "c1")
+    assert line.count("\n") == 1
+    assert json.loads(line)["payload_text"] == '{\n  "type": "ris_message"\n}'
