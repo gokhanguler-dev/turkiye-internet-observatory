@@ -1,0 +1,3 @@
+{"id": "synthetic-1", "timestamp": 1798111636.16, "host": "rrc00.example", "peer": "192.0.2.1", "peer_asn": "64496", "path": [64496, 64500, 64500, 64510], "announcements": [{"next_hop": "192.0.2.1", "prefixes": ["198.51.100.0/24", "203.0.113.0/24"]}], "withdrawals": []}
+{"id": "synthetic-2", "timestamp": 1798111635.15, "host": "rrc00.example", "peer": "192.0.2.1", "peer_asn": "64496", "path": [], "announcements": [], "withdrawals": ["198.51.100.0/24"]}
+{"id": "synthetic-3", "timestamp": 1798111637, "host": "rrc01.example", "peer": "2001:db8::1", "peer_asn": "64497", "path": [64497, 64511], "announcements": [{"next_hop": "2001:db8::1", "prefixes": ["2001:db8:1::/48"]}], "withdrawals": []}
