@@ -1,39 +1,55 @@
 # Türkiye Internet Observatory
 
-A streaming lakehouse that watches how Türkiye's networks are reached from the rest of the internet, and will show when they disappear.
+A small lakehouse that collects live internet routing messages about Türkiye's networks and turns them into a star schema, with PySpark and Delta Lake on Databricks.
 
-> **Status: early development.** The collector writes live messages to Bronze files, and the Silver logic has been rehearsed locally in DuckDB. The PySpark pipeline is next. See the [roadmap](#roadmap).
+> **Status: working, small scope.** The path from live messages to a report runs end to end on short recordings. Steps are started by hand; there is no schedule yet. See [what is not built](#what-is-not-built).
+
+![Routing events per minute for two networks](docs/images/events-per-minute.png)
 
 ## The problem
 
-When a network goes offline, the first public trace is often in BGP: other networks withdraw the routes that led to it. This project aims to turn that raw signal into answers:
+Networks tell each other which address blocks they can reach, using a protocol called BGP. When a route changes or disappears, a message is sent. This project collects those messages for Türkiye's address blocks and asks: **which networks' routes change most, and how?**
 
-- Which Turkish networks are unreachable right now, and since when?
-- Which networks depend on a single upstream provider?
-- Is an address block being announced by an unexpected network?
+It does not measure internet speed, it does not contain any user traffic, and a route change does not mean that users lost their connection.
 
-It does not measure internet speed, and it does not contain any user traffic.
+## What the data showed
 
-## Planned architecture
+In a 10-minute recording on 24 December 2026, two networks produced 62% of all events. The totals look alike, but the behaviour does not:
+
+| | Netinternet (AS51559) | TBTNET (AS203543) |
+|---|---:|---:|
+| Events | 17,420 | 17,145 |
+| Address blocks | 664 | 2 |
+| **Events per block** | **26** | **8,573** |
+| Pattern | Short bursts across many blocks | Two blocks changing all the time |
+
+All other networks together had 1.3 events per block. The data shows what happened, not why.
+
+## Architecture
 
 ```mermaid
 flowchart LR
-  A[RIPE RIS Live<br/>stream] --> C[Collector] --> B[Bronze<br/>raw]
-  D[Network names, allocations, RPKI<br/>daily files] --> B
-  B --> S[Silver<br/>clean, joined] --> G[Gold<br/>facts and dimensions]
-  G --> P[Dashboard and AI agent]
+  A[RIPE RIS Live<br/>WebSocket] --> C[Python collector] --> F[Compressed files]
+  F -->|Databricks CLI| V[Volume]
+  V -->|Auto Loader| B[Bronze<br/>unchanged messages]
+  B -->|streaming MERGE| S[Silver<br/>one row per block]
+  S --> G[Gold<br/>star schema]
+  G --> R[Report]
 ```
 
-Target platform: Azure (ADLS Gen2, Databricks, Delta Lake). Development starts locally at no cloud cost. Details: [docs/architecture.md](docs/architecture.md).
+Built on Databricks Free Edition. Decisions and reasons: [docs/architecture.md](docs/architecture.md). Star schema: [docs/gold-model.md](docs/gold-model.md).
 
-## What works today
+## What it does
 
 | Part | What it does | Where |
 |---|---|---|
-| Message contract | Checks the shape of a RIS Live message | `src/observatory/contract.py` |
 | Collector | Subscribes to 3 RIS collectors for about 2,300 Turkish address blocks, reconnects, records gaps | `src/observatory/collector.py` |
-| Bronze files | Unchanged messages as compressed JSON lines, one file per five minutes | `src/observatory/bronze.py` |
-| Silver rehearsal | Turns messages into clean rows, in DuckDB SQL | `sql/silver_rehearsal.sql` |
+| Upload | Sends finished files to Databricks; a file is never sent twice or overwritten | `src/observatory/upload.py` |
+| Bronze | Loads only new files with Auto Loader | `notebooks/07_auto_loader.py` |
+| Silver | Processes only new messages; remembers the last owner of each block | `notebooks/08_silver_incremental.py` |
+| Gold | One fact table and five dimensions, with key checks | `notebooks/04_gold.py` |
+| Report | The two networks above | `notebooks/05_report.py` |
+| SCD Type 2 | Closes the old version of a network and opens a new one with a single `MERGE`, tried on a copy with invented changes | `notebooks/06_scd2_merge.py` |
 
 ### From message to row
 
@@ -56,9 +72,17 @@ Result for a 10-minute recording on 24 December 2026:
 
 There were no duplicates, so exploded rows equal dropped plus written rows: nothing was lost on the way.
 
+### How the incremental load was checked
+
+A second, one-minute recording was added later. Both together give 17,999 messages and 65,976 Silver rows.
+
+- Running Bronze or Silver again without new data adds **0 rows**.
+- All 55,558 rows of the first full build are in the incremental table with the same owner: **0 differences**.
+- `fact_route_event` has the same 65,976 rows as Silver, and every key has a dimension row.
+
 ## What the source looks like
 
-Measured in the same 10-minute recording. Rates change during the day; daily volume still has to be confirmed with a longer run.
+Measured in the same 10-minute recording. Rates change during the day.
 
 | Observation | Value |
 |---|---:|
@@ -89,28 +113,43 @@ python -m observatory.collector --minutes 10
 
 Messages go to `data/bronze/ris_live/`, connection history and gaps to `data/bronze/session_log/`. Nothing in `data/` is committed.
 
-## Rehearse the Silver step
+## Run it on Databricks
 
-After collecting some data, run from the repository root:
+Needs a Databricks workspace with a catalog named `workspace`, as in Free Edition, and the [Databricks CLI](https://docs.databricks.com/dev-tools/cli/).
+
+1. Sign in, and import the files in `notebooks/` into your workspace:
 
 ```bash
-pip install -e ".[local]"
-python -m observatory.prefixes
-duckdb data/silver.duckdb < sql/silver_rehearsal.sql
+databricks auth login --profile internet-observatory
 ```
 
-The last query prints the row counts for your own recording. This is a small local rehearsal, not the production pipeline: it rebuilds everything on each run, has no quarantine, and does not treat recording gaps specially.
+2. Run `01_setup`, then send the two reference files:
 
-## Roadmap
+```bash
+python -m observatory.prefixes
+curl -o data/reference/asn_names.txt https://ftp.ripe.net/ripe/asnames/asn.txt
+databricks fs cp data/reference/tr_blocks.csv dbfs:/Volumes/workspace/internet_observatory/landing/ --profile internet-observatory
+databricks fs cp data/reference/asn_names.txt dbfs:/Volumes/workspace/internet_observatory/landing/ --profile internet-observatory
+```
 
-- [x] Message contract with synthetic fixtures and CI
-- [x] Collector: reconnects, filters by address block, reports gaps
-- [x] Silver logic rehearsed in DuckDB on a 10-minute recording
-- [ ] Bronze and Silver with PySpark
-- [ ] Gold star schema with SCD Type 2 and late-arriving data
-- [ ] Data quality rules and quarantine
-- [ ] Azure deployment with Bicep, cost tracked
-- [ ] Dashboard and AI agent
+3. Send the collected messages. Repeat this after each recording:
+
+```bash
+python -m observatory.upload
+```
+
+4. Run `07_auto_loader`, `08_silver_incremental`, `04_gold`, `05_report`.
+
+The numbers follow the order in which the notebooks were written. `02_bronze` and `03_silver` are the first full builds; the last cells of `07` and `08` compare against them, and can be skipped. `05_report` is set to the recording above: change `END` and the two network numbers for your own data.
+
+The Silver rules were first tried locally in DuckDB: `sql/silver_rehearsal.sql`.
+
+## What is not built
+
+- A schedule that runs the steps by itself
+- Incremental Gold: `04_gold` rebuilds its tables, so `dim_network` does not collect history yet
+- Outage detection, data quality rules and quarantine
+- Handling of a withdrawal that arrives after a newer announcement; its owner may stay `unknown`
 
 ## Data source
 

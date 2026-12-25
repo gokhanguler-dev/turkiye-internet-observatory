@@ -19,6 +19,7 @@ where = ["src"]
 
 [tool.ruff]
 line-length = 100
+extend-exclude = ["notebooks"]  # spark and display exist only in Databricks
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP"]

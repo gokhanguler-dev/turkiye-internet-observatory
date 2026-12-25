@@ -1,32 +1,26 @@
 # Architecture
 
-**Draft.** Decisions are recorded here as they are made.
+Decisions, and the reasons for them.
 
 ## Layers
 
 | Layer | Content | Rule |
 |---|---|---|
 | Bronze | Messages and reference files as received | Never changed; adds source and arrival time |
-| Silver | One row per message, prefix and event type | Typed, deduplicated; bad rows go to quarantine |
-| Gold | Facts and dimensions | The only layer dashboards and the agent read |
+| Silver | One row per message, prefix and event type | Typed, deduplicated, only Türkiye's blocks |
+| Gold | Facts and dimensions | The only layer reports read |
 
-## Planned model
+## Model
 
-| Table | Grain or history |
-|---|---|
-| `fact_route_event` | One announcement or withdrawal of one prefix in one message |
-| `fact_prefix_visibility` | One prefix per five-minute window |
-| `fact_outage` | One outage, updated from start to end |
-| `dim_network` | SCD Type 2: name and country of a network |
-| `dim_prefix_origin` | SCD Type 2: which network originates a prefix |
+One fact table and five dimensions: [gold-model.md](gold-model.md).
 
 ## Findings that shape the design
 
 1. **Key:** `id + prefix + event type` had no duplicates in the sample. Keys built from peer and time did.
 2. **Withdrawals carry no path.** The owner must come from the last known announcement, so filtering is done by address block, not by network number.
-3. **Events arrive out of order.** Silver needs watermarks and late-data handling.
+3. **Events arrive out of order.** Within one load, Silver sorts them; late data across loads is not handled yet.
 4. **Traffic is heavily skewed.** The network number is a poor partition key.
-5. **The stream only carries changes.** Visibility needs an initial state from a RIS table dump.
+5. **The stream only carries changes.** Measuring visibility would need an initial state from a RIS table dump.
 
 ## Silver decisions
 
@@ -35,6 +29,15 @@
 | Rows for blocks outside Türkiye are counted but not written | About 20% of rows; Bronze still has them |
 | Announcements and withdrawals share one table with an `event_type` column | Same grain and nearly the same columns |
 | A withdrawal without a known owner is written as `unknown`, not quarantined | The row is valid; only the earlier announcement is missing |
+
+## Incremental loading
+
+| Decision | Reason |
+|---|---|
+| Files are pushed to Databricks | Free Edition limits outbound internet access, and serverless compute is not meant for a connection that stays open |
+| Auto Loader with `availableNow` | Loads what is waiting and stops; the checkpoint remembers which files were read |
+| `route_owner_state` keeps the last owner per observer and block | A withdrawal may arrive in a later load than its announcement; rereading all of Silver would get slower every day |
+| Silver is written before the state, and inserts only missing rows | A batch that runs twice changes nothing |
 
 ## Collector and Bronze
 
